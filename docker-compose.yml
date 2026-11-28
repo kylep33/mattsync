@@ -1,0 +1,29 @@
+services:
+  mattsync:
+    build: .
+    image: mattsync:latest
+    container_name: mattsync
+    hostname: mattbot # restic tags snapshots with it
+    restart: unless-stopped
+    ports: ["7778:7778"]
+    environment:
+      RESTIC_PASSWORD_FILE: /app/state/restic-pass
+      RESTIC_CACHE_DIR: /app/state/cache
+    volumes:
+      # backup paths are edited on the settings page, so all of the host is readable.
+      # rslave: other containers' mounts under / must still unmount, or their removal fails with "device busy"
+      - { type: bind, source: /, target: /host, read_only: true, bind: { propagation: rslave } }
+      - /srv/data/media:/host/srv/data/media # writable for "copy back" on the out of sync page
+      - /srv/data/restore:/host/srv/data/restore # restores land here
+      - ./state:/app/state # config, run history, logs, restic password and cache
+      - ./state/ssh:/root/.ssh # key made by setup
+      - /etc/localtime:/etc/localtime:ro # nightly time is local
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE, CHOWN, FOWNER] # root that reads every file and restores owners
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g # restic index for ~150GB
+    logging:
+      driver: json-file
+      options: { max-size: "1m", max-file: "2" }

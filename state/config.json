@@ -1,0 +1,36 @@
+{
+  "geebot": "100.93.188.113",
+  "user": "kile",
+  "run_at": "03:00",
+  "mirror": {
+    "src": "/srv/data/media",
+    "dest": "/data/mirror/media",
+    "dest_mount": "/data",
+    "skip": ["downloads", "lost+found", "shows/Gilmore Girls (2000)", "shows/The Vampire Diaries (2009)"]
+  },
+  "backup": {
+    "repo": "/backup/restic",
+    "dest_mount": "/backup",
+    "paths": [
+      "/home/kile/dev",
+      "/srv/kylewuzhere.com",
+      "/srv/jerrygotmeoutofjail.shop",
+      "/var/lib/kylewuzhere",
+      "/var/lib/docker/volumes/jerrygotmeoutofjailshop_aquarium-data",
+      "/srv/data/appdata",
+      "/srv/data/books",
+      "/etc/systemd/system",
+      "/etc/cron.d",
+      "/etc/cloudflared",
+      "/etc/fstab"
+    ],
+    "exclude": [
+      "/home/kile/dev/actions-runner*/_work",
+      "/home/kile/dev/mattsync/state",
+      "/srv/data/appdata/jellyfin/cache",
+      "node_modules",
+      "__pycache__"
+    ],
+    "keep": ["--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "6"]
+  }
+}

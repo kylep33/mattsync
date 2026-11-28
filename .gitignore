@@ -1,0 +1,3 @@
+state/*
+!state/config.json
+__pycache__/
