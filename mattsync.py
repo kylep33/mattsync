@@ -8,7 +8,7 @@ Then: docker compose up -d  (serves on :7778). Skip list, backup paths and the n
 import html, json, os, re, secrets, shlex, subprocess, sys, threading
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 PORT = 7778
 REGISTRY_PORT = 7777
@@ -26,7 +26,8 @@ RESTIC_READ_TIMEOUT_S = 120
 ACCENT, ACCENT_HOVER = "#8b6cc4", "#6c4fa3"  # lilac
 
 LOCK = threading.Lock()  # one job at a time: rsync and restic would fight over the link and the drives
-RUNNING = {"job": ""}
+RUNNING = {"job": "", "since": 0.0}
+BUSY_REFRESH_S = 10  # status page reloads itself while a job runs
 e = html.escape
 
 
@@ -140,8 +141,8 @@ def restore(snap, path):
 
 def start(name, fn, wait=False):
     if not LOCK.acquire(blocking=wait):
-        return f"{RUNNING['job']} is running, try again when it's done"
-    RUNNING["job"] = name
+        return f"{RUNNING['job']} is already running, this one wasn't started"
+    RUNNING["job"], RUNNING["since"] = name, datetime.now().timestamp()
 
     def go():
         try:
@@ -191,7 +192,8 @@ th{background:var(--label);color:#303030}tr:hover td{background:#fbfbfb}td small
 .dot{display:inline-block;width:7px;height:7px;margin-right:6px;vertical-align:middle}.up{background:var(--up)}.down{background:var(--down)}
 form{display:inline;margin:0}
 button{font:inherit;padding:2px 8px;border:1px solid var(--line);background:var(--label);color:var(--text);cursor:pointer}
-button:hover{background:var(--accent);border-color:var(--accent);color:#fff}
+button:hover:enabled{background:var(--accent);border-color:var(--accent);color:#fff}button:disabled{opacity:.45;cursor:default}
+.note{border:1px solid var(--accent);background:#f3eefa;color:var(--text);padding:6px 8px;margin:0 0 32px}
 textarea,input[type=text]{width:100%;font:11px/1.4 monospace;border:1px solid var(--line);padding:4px;margin-bottom:32px}
 input[type=text]{width:80px}td.sub{padding-left:24px}
 pre{border:1px solid var(--line);background:var(--alt);padding:4px;margin:0 0 32px;font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -205,7 +207,7 @@ NAV = [("/", "mattsync"), ("/outofsync", "Out of sync"), ("/snapshots", "Snapsho
 def button(action, label, confirm="", **fields):
     hidden = "".join(f'<input type="hidden" name="{k}" value="{e(v)}">' for k, v in fields.items())
     ask = f' onsubmit="return confirm(\'{e(confirm)}\')"' if confirm else ""
-    return f'<form method="post" action="{action}"{ask}>{hidden}<button>{e(label)}</button></form>'
+    return f'<form method="post" action="{action}"{ask}>{hidden}<button{" disabled" if RUNNING["job"] else ""}>{e(label)}</button></form>'
 
 
 def tail(log):
@@ -225,7 +227,7 @@ def status_page():
                           for j, r in last.items())
     logs = "".join(f"<h2>Last {k} log</h2><pre>{e(t)}</pre>" for k in ("mirror", "backup", "action") if (t := tail(k)))
     return (f'<p><b>mattbot → geebot</b> · nightly at {e(cfg()["run_at"])} · '
-            f'{"running: <b>" + e(RUNNING["job"]) + "</b>" if RUNNING["job"] else "idle"} · refresh to recheck</p>'
+            f'{"busy" if RUNNING["job"] else "idle"}</p>'
             f'<p>{summary}</p>'
             f'<p>{button("/run", "run mirror", job="mirror")} {button("/run", "run backup", job="backup")} '
             f'{button("/run", "run both", job="both")}</p>'
@@ -350,16 +352,21 @@ def post(path, f):
     return "unknown action"
 
 
-def page(path, body, host):
+def page(path, body, host, msg=""):
+    notes = f'<p class="note">{e(msg)}</p>' if msg else ""
+    if RUNNING["job"]:
+        notes += (f'<p class="note">Running <b>{e(RUNNING["job"])}</b> since {when(RUNNING["since"])}. '
+                  'Buttons come back when it finishes. Log is on the <a href="/">status page</a>.</p>')
+    refresh = f'<meta http-equiv="refresh" content="{BUSY_REFRESH_S}">' if RUNNING["job"] and path == "/" else ""
     nav = "".join(f'<a href="{h}"{" class=active" if h == path else ""}>{e(t)}</a>' for h, t in NAV)
     nav += f'<a href="http://{e(host)}:{REGISTRY_PORT}">registry ↗</a>'
     icon = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' "
             f"fill='{ACCENT.replace('#', '%23')}'/%3E%3Ctext x='8' y='12.5' font-family='Verdana' font-size='12' fill='white' "
             "text-anchor='middle'%3Es%3C/text%3E%3C/svg%3E")
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>mattsync</title><link rel="icon" href="{icon}">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>mattsync</title><link rel="icon" href="{icon}">{refresh}
 <style>:root{{--accent:{ACCENT};--accent-hover:{ACCENT_HOVER}}}{CSS}</style></head>
-<body><nav>{nav}</nav><main>{body}</main></body></html>"""
+<body><nav>{nav}</nav><main>{notes}{body}</main></body></html>"""
 
 
 PAGES = {"/": status_page, "/outofsync": oos_page, "/snapshots": snapshots_page, "/settings": settings_page}
@@ -369,21 +376,24 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlsplit(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        msg = q.get("msg", "")
         if u.path == "/browse":
-            return self.send_html(page(u.path, browse_page(q.get("id", ""), q.get("path", "/")), self.host()))
+            return self.send_html(page(u.path, browse_page(q.get("id", ""), q.get("path", "/")), self.host(), msg))
         if u.path not in PAGES:
             return self.send_error(404)
-        self.send_html(page(u.path, PAGES[u.path](), self.host()))
+        self.send_html(page(u.path, PAGES[u.path](), self.host(), msg))
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
         f = {k: v if k == "skip" else v[0] for k, v in parse_qs(body, keep_blank_values=True).items()}
-        err = post(urlsplit(self.path).path, f)
-        if err:
-            return self.send_html(page("", f'<p><b>Not done:</b> {e(err)}</p><p><a href="javascript:history.back()">back</a></p>',
-                                       self.host()), 400)
+        path = urlsplit(self.path).path
+        err = post(path, f)
+        msg = err or ("Saved. The next run uses it." if path == "/settings" else "")
+        # back to the page the button was on, path only so a forged Referer can't redirect off this box
+        ref = urlsplit(self.headers.get("Referer") or "/")
+        q = [(k, v) for k, v in parse_qs(ref.query).items() if k != "msg"] + ([("msg", [msg])] if msg else [])
         self.send_response(303)
-        self.send_header("Location", self.headers.get("Referer") or "/")
+        self.send_header("Location", (ref.path or "/") + ("?" + urlencode(q, doseq=True) if q else ""))
         self.end_headers()
 
     def host(self):
